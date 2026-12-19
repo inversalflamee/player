@@ -1,4 +1,5 @@
 import { initAmbientGlow, startAmbientGlow } from '../ui/glow.js';
+import { syncPlaybackProgressToAccount } from '../services/watch-progress.js';
 
 function moveFullscreenOverlays() {
     const player = document.getElementById('player');
@@ -395,6 +396,33 @@ function _vylaPlayReady(raw, videoId) {
             localStorage.setItem('videoTimestamps', JSON.stringify(timestamps));
         } catch (err) {
         }
+    }
+
+    function savePlaybackProgress() {
+        var currentTime = Number(v.currentTime);
+        var videoKey = (s ? id + '_s' + s + '_e' + (e || '1') : id);
+        if (Number.isFinite(currentTime) && currentTime > 0) saveTimestamp(videoKey, currentTime);
+        var metadata = {};
+        try {
+            metadata = JSON.parse(localStorage.getItem('vylaPlaybackMetadata') || '{}')[id] || {};
+        } catch (err) {
+        }
+        var savedProgress = {
+            ...metadata,
+            id: String(id),
+            type: s ? 'tv' : 'movie',
+            season: s ? parseInt(s, 10) : null,
+            episode: s ? parseInt(e || '1', 10) : null,
+            currentTime: Number.isFinite(currentTime) ? currentTime : 0,
+            duration: Number.isFinite(Number(v.duration)) ? Number(v.duration) : 0,
+            updatedAt: Date.now()
+        };
+        try {
+            var progress = JSON.parse(localStorage.getItem('vylaPlaybackProgress') || '{}');
+            progress[id] = savedProgress;
+            localStorage.setItem('vylaPlaybackProgress', JSON.stringify(progress));
+        } catch (err) { }
+        syncPlaybackProgressToAccount(savedProgress);
     }
 
     function saveSubSettings() {
@@ -3727,7 +3755,11 @@ function _vylaPlayReady(raw, videoId) {
     var btnBack = document.getElementById('btn-back');
     if (btnBack) {
         btnBack.addEventListener('click', function (e) {
+            e.preventDefault();
             e.stopPropagation();
+            clearTimeout(_singleTapTimer);
+            _lastTapAt = 0;
+            _lastTapSide = null;
             if (window.haptic) window.haptic(8);
             if (window.VylaBridge) {
                 try {
@@ -4019,10 +4051,15 @@ function _vylaPlayReady(raw, videoId) {
     v.addEventListener('timeupdate', function () {
         var now = Date.now();
         if (now - lastSaveTime > 5000) {
-            var videoKey = (s ? videoId + '_s' + s + '_e' + (e || '1') : videoId);
-            saveTimestamp(videoKey, v.currentTime);
+            savePlaybackProgress();
             lastSaveTime = now;
         }
+    });
+    v.addEventListener('pause', savePlaybackProgress);
+    v.addEventListener('ended', savePlaybackProgress);
+    window.addEventListener('pagehide', savePlaybackProgress);
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') savePlaybackProgress();
     });
 
     var nextEpBtn = s ? document.getElementById('next-ep-btn') : null;
@@ -4223,8 +4260,17 @@ function _vylaPlayReady(raw, videoId) {
         if (settingsOpen || dragging) return;
         if (e.changedTouches && e.changedTouches.length === 1 && !isCenterControlEvent(e) && v.duration && isFinite(v.duration)) {
             var x = e.changedTouches[0].clientX;
+            var y = e.changedTouches[0].clientY;
             var w = window.innerWidth || 1;
             var side = x < w * 0.42 ? 'left' : (x > w * 0.58 ? 'right' : null);
+            var isSeekSurface = y > window.innerHeight * 0.2 && y < window.innerHeight * 0.8;
+            if (!isSeekSurface) {
+                clearTimeout(_singleTapTimer);
+                _lastTapAt = 0;
+                _lastTapSide = null;
+                handleClickOverlayTap(e);
+                return;
+            }
             var now = Date.now();
             if (side && _lastTapSide === side && (now - _lastTapAt) < 290) {
                 clearTimeout(_singleTapTimer);

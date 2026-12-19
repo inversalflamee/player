@@ -89,7 +89,7 @@ async function init() {
         import('./api/tmdb.js'),
         import('./api/subtitles.js'),
         import('./ui/toast.js'),
-        import('./core/player.js?v=20261218-1312'),
+        import('./core/player.js?v=20261219-1'),
         import('./ui/glow.js'),
         import('./features/episodes.js'),
         import('./features/chromecast.js')
@@ -261,6 +261,21 @@ async function loadTitleMeta() {
         let metaTitle = meta.title || meta.name || 'Unknown';
         if (store.s) metaTitle += ` · S${store.s}E${store.e || '1'}`;
         document.title = metaTitle;
+        try {
+            const metadataById = JSON.parse(localStorage.getItem('vylaPlaybackMetadata') || '{}');
+            metadataById[store.id] = {
+                ...(metadataById[store.id] || {}),
+                id: String(store.id),
+                type: mediaType,
+                title: meta.title || meta.name || 'Unknown',
+                poster_path: meta.poster_path || metadataById[store.id]?.poster_path || null,
+                backdrop_path: meta.backdrop_path || metadataById[store.id]?.backdrop_path || null,
+                release_date: meta.release_date || meta.first_air_date || null
+            };
+            localStorage.setItem('vylaPlaybackMetadata', JSON.stringify(metadataById));
+        } catch (error) {
+            console.error('Could not cache player metadata for account history.', error);
+        }
         if (typeof window.setTitleWithTmdbImage === 'function') {
             await window.setTitleWithTmdbImage(metaTitle, Object.assign({}, meta, { tmdb_id: store.id }));
         }

@@ -20,6 +20,24 @@ if (pathParts.length >= 2 && (pathParts[0] === 'tv' || pathParts[0] === 'movie')
     }
 }
 
+if (rawId && season && p.get('ap') !== '1' && p.get('resume') !== '0') {
+    try {
+        const progress = JSON.parse(localStorage.getItem('vylaPlaybackProgress') || '{}')[rawId];
+        const accountUpdatedAt = Number(p.get('resumeUpdatedAt') || 0);
+        const localUpdatedAt = Number(progress?.updatedAt) || 0;
+        if (
+            Number.isInteger(progress?.season) &&
+            progress.season > 0 &&
+            Number.isInteger(progress?.episode) &&
+            progress.episode > 0 &&
+            (!accountUpdatedAt || localUpdatedAt >= accountUpdatedAt)
+        ) {
+            season = String(progress.season);
+            episode = String(progress.episode);
+        }
+    } catch { }
+}
+
 export const store = {
     id: rawId || null,
     s: season,
