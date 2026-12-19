@@ -1,0 +1,131 @@
+diff --git a/node_modules/@vyla-entertainment/sdk/src/sources/cno.js b/node_modules/@vyla-entertainment/sdk/src/sources/cno.js
+index 847e45b..4d25145 100644
+--- a/node_modules/@vyla-entertainment/sdk/src/sources/cno.js
++++ b/node_modules/@vyla-entertainment/sdk/src/sources/cno.js
+@@ -1,9 +1,12 @@
+ import vm from 'node:vm';
+ import { fetchCloudflare, formatStreamResult, USER_AGENT } from '../utils/helpers.js';
+ 
+-const BASE_URL = 'https://cno.to';
++const BASE_URL = (process.env.CNO_BASE_URL || 'https://cno.to').replace(/\/+$/, '');
+ const GATE_RE = /^[0-9a-z]{6,8}\.[\w-]{12}\.[\w-]{16}$/;
+ const S21_RE = /\/api\/s\/21\//;
++const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
++const FETCH_RETRIES = 1;
++const RETRY_DELAY_MS = 250;
+ 
+ let gateToken = '';
+ let gateExpires = 0;
+@@ -38,18 +41,33 @@ function getHeaders(origin = BASE_URL) {
+ }
+ 
+ async function fetchWithFallback(url, headers, sdk, timeout = 8000) {
+-    try {
+-        const res = await fetch(url, {
+-            headers,
+-            signal: AbortSignal.timeout(timeout),
+-        });
+-        if (res.ok) {
+-            return { ok: true, status: res.status, text: await res.text() };
++    let lastError = null;
++    let lastStatus = null;
++
++    for (let attempt = 0; attempt <= FETCH_RETRIES; attempt++) {
++        try {
++            const res = await fetch(url, {
++                headers,
++                signal: AbortSignal.timeout(timeout),
++            });
++            if (res.ok) {
++                return { ok: true, status: res.status, text: await res.text() };
++            }
++
++            lastStatus = res.status;
++            res.body?.cancel().catch(() => { });
++            if (res.status === 403) break;
++            if (!RETRYABLE_STATUSES.has(res.status)) {
++                return { ok: false, status: res.status, text: '' };
++            }
++        } catch (err) {
++            lastError = err;
+         }
+-        if (res.status !== 403 && res.status !== 503) {
+-            return { ok: false, status: res.status, text: '' };
++
++        if (attempt < FETCH_RETRIES) {
++            await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS * (attempt + 1)));
+         }
+-    } catch { }
++    }
+ 
+     if (sdk?.flareSolverrUrl) {
+         const cf = await fetchCloudflare(sdk, url, { headers });
+@@ -61,11 +79,21 @@ async function fetchWithFallback(url, headers, sdk, timeout = 8000) {
+         }
+     }
+ 
++    if (lastError || lastStatus) {
++        let requestPath = '(invalid URL)';
++        try { requestPath = new URL(url).pathname; } catch { }
++        console.warn(`[CNO] Request failed at ${requestPath}: ${lastError?.message || `HTTP ${lastStatus}`}`);
++    }
++
++    if (lastStatus && !RETRYABLE_STATUSES.has(lastStatus) && lastStatus !== 403) {
++        return { ok: false, status: lastStatus, text: '' };
++    }
+     return null;
+ }
+ 
+ function extractGateToken(scriptText, cb) {
+     let token = '';
++    const baseOrigin = new URL(BASE_URL);
+     const createEl = (tag) => {
+         const upper = String(tag || '').toUpperCase();
+         return {
+@@ -105,8 +133,8 @@ function extractGateToken(scriptText, cb) {
+         },
+         location: {
+             protocol: 'https:',
+-            host: 'cno.to',
+-            hostname: 'cno.to',
++            host: baseOrigin.host,
++            hostname: baseOrigin.hostname,
+             origin: BASE_URL,
+             href: `${BASE_URL}/`,
+         },
+@@ -280,7 +308,10 @@ export async function getStream(args) {
+ 
+     const headers = getHeaders(BASE_URL);
+     const metaRes = await fetchWithFallback(metaUrl, headers, sdk, 10000);
+-    if (!metaRes?.ok || !metaRes.text) return null;
++    if (!metaRes?.ok || !metaRes.text) {
++        console.warn(`[CNO] Metadata lookup failed for ${isTv ? `TV episode ${id} S${s}E${e}` : `movie ${id}`} (HTTP ${metaRes?.status ?? 'request error'})`);
++        return null;
++    }
+ 
+     let meta;
+     try {
+@@ -291,7 +322,10 @@ export async function getStream(args) {
+ 
+     const rawSources = Array.isArray(meta?.sources) ? meta.sources : [];
+     const candidates = rawSources.filter(item => item && item.url && item.kind !== 'embed' && !item.sealed);
+-    if (!candidates.length) return null;
++    if (!candidates.length) {
++        console.warn(`[CNO] No playable source candidates for ${isTv ? `TV episode ${id} S${s}E${e}` : `movie ${id}`}`);
++        return null;
++    }
+ 
+     const needsGate = candidates.some(item => S21_RE.test(item.url));
+     const token = needsGate ? await getGateToken(sdk) : '';
+@@ -313,7 +347,10 @@ export async function getStream(args) {
+     }));
+ 
+     const valid = results.filter(Boolean);
+-    if (!valid.length) return null;
++    if (!valid.length) {
++        console.warn(`[CNO] Could not resolve any of ${candidates.length} source candidates for ${isTv ? `TV episode ${id} S${s}E${e}` : `movie ${id}`}`);
++        return null;
++    }
+ 
+     valid.sort((a, b) => getQualityWeight(b.quality) - getQualityWeight(a.quality));
+ 
